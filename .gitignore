@@ -1,0 +1,5 @@
+.ssh/
+data/
+ssh-portfolio
+.DS_Store
+*.exe
