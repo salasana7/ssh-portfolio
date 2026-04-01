@@ -17,10 +17,9 @@ import (
 )
 
 const (
-	defaultPort       = "23234"
-	maxSessions       = 20
-	sessionTimeout    = 5 * time.Minute
-	rateLimitInterval = 2 * time.Second
+	defaultPort    = "23234"
+	maxSessions    = 20
+	sessionTimeout = 5 * time.Minute
 )
 
 func main() {
@@ -33,13 +32,14 @@ func main() {
 		active: make(map[string]time.Time),
 	}
 
+	addr := net.JoinHostPort("0.0.0.0", port)
+
 	s, err := wish.NewServer(
-		wish.WithAddress(net.JoinHostPort("0.0.0.0", port)),
+		wish.WithAddress(addr),
 		wish.WithHostKeyPath("data/id_ed25519"),
 		wish.WithMiddleware(
 			bubbletea.Middleware(teaHandler),
 			sessionLimiter(sessions),
-			rateLimiter(),
 			loggingMiddleware(),
 		),
 	)
@@ -50,7 +50,7 @@ func main() {
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
-	log.Info("Starting SSH server", "port", port)
+	log.Info("Starting SSH server", "addr", addr)
 	go func() {
 		if err := s.ListenAndServe(); err != nil {
 			log.Fatal("Server error", "error", err)
@@ -66,7 +66,6 @@ func main() {
 	}
 }
 
-// sessionTracker limits concurrent connections.
 type sessionTracker struct {
 	mu     sync.Mutex
 	active map[string]time.Time
@@ -98,7 +97,6 @@ func sessionLimiter(tracker *sessionTracker) wish.Middleware {
 			}
 			defer tracker.remove(id)
 
-			// Auto-disconnect after timeout
 			ctx, cancel := context.WithTimeout(sess.Context(), sessionTimeout)
 			defer cancel()
 			go func() {
@@ -107,46 +105,6 @@ func sessionLimiter(tracker *sessionTracker) wish.Middleware {
 					sess.Close()
 				}
 			}()
-
-			next(sess)
-		}
-	}
-}
-
-// rateLimiter prevents rapid reconnection from the same address.
-func rateLimiter() wish.Middleware {
-	var mu sync.Mutex
-	seen := make(map[string]time.Time)
-
-	// Clean up old entries periodically
-	go func() {
-		for {
-			time.Sleep(30 * time.Second)
-			mu.Lock()
-			now := time.Now()
-			for k, v := range seen {
-				if now.Sub(v) > rateLimitInterval {
-					delete(seen, k)
-				}
-			}
-			mu.Unlock()
-		}
-	}()
-
-	return func(next ssh.Handler) ssh.Handler {
-		return func(sess ssh.Session) {
-			addr := sess.RemoteAddr().String()
-			host, _, _ := net.SplitHostPort(addr)
-
-			mu.Lock()
-			last, exists := seen[host]
-			seen[host] = time.Now()
-			mu.Unlock()
-
-			if exists && time.Since(last) < rateLimitInterval {
-				fmt.Fprintln(sess, "Please wait a moment before reconnecting.")
-				return
-			}
 
 			next(sess)
 		}
